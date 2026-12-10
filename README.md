@@ -8,7 +8,10 @@ It scores three variants of each Luna agent (**instructions**, **decision_table*
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
+pip install -e ".[dev,app]"
+
+# 0. web app (upload files, store them, run the evaluation, browse results)
+streamlit run app/streamlit_app.py
 
 # 1. prove the pipeline works (synthetic runs with injected faults, asserts the metrics)
 luna-eval selftest --golden examples/sample_golden_dataset.csv
@@ -19,6 +22,21 @@ pytest
 ```
 
 Input files (`.xlsx`, `.csv` or `.zip`) are classified by their columns, so file names don't matter. A test-run file that is still an empty template is reported as "not executed" and not scored.
+
+## Architecture (frontend / backend / database)
+
+```
+app/streamlit_app.py        FRONTEND  Streamlit: 1 New submission, 2 Stored data, 3 Evaluate and results
+src/luna_eval/service.py    BACKEND   submit() validates and stores; evaluate() runs the pipeline and persists results
+src/luna_eval/db.py         DATABASE  SQLite (data/luna_eval.db, git-ignored): agents, files, evaluations
+src/luna_eval/pipeline.py   the evaluation logic (SDS sections 6.2-6.4); knows nothing about the database or UI
+```
+
+- **Submission:** agent name + short description, **one golden dataset for all three variants**, and per variant (instructions / decision_table / hybrid) a test-run file plus an optional LLM-judge export.
+- **Database:** every file is stored by agent and variant (`golden` is shared), with a SHA-256 and upload time. Re-submitting the same agent name replaces the file in each slot you upload.
+- **Variant assignment:** the upload slot sets `agent_variant` for that file's rows, overriding any column in the file.
+- **Results:** each evaluation stores the metrics, ranking, integrity issues and the report zip, so results can be compared over time. Failed evaluations are stored with their error message.
+- The backend is a Python service layer, not an HTTP server. If you later need an API, wrap `service.py` in FastAPI without touching the other layers.
 
 ## What it computes
 
@@ -40,7 +58,7 @@ Input files (`.xlsx`, `.csv` or `.zip`) are classified by their columns, so file
 src/luna_eval/pipeline.py   the pipeline (refactored from the Colab notebook, logic unchanged)
 src/luna_eval/cli.py        luna-eval run | selftest
 examples/                   sanitised sample golden dataset + empty test-run template
-tests/                      self-test as a pytest test
+tests/                      pytest: self-test, backend round trip, app smoke test
 inputs/  outputs/           git-ignored: real exports and results stay local
 .github/workflows/ci.yml    pytest + self-test on Python 3.11 / 3.12
 ```

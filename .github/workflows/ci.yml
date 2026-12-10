@@ -11,6 +11,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - run: pip install -e ".[dev]"
+      - run: pip install -e ".[dev,app]"
       - run: pytest -q
       - run: luna-eval selftest --golden examples/sample_golden_dataset.csv --output outputs/SelfTest_Results
