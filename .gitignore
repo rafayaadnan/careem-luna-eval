@@ -1,0 +1,14 @@
+# Real Luna exports and results must never be committed (SDS 4.5 data protection)
+inputs/*
+!inputs/.gitkeep
+outputs/*
+!outputs/.gitkeep
+*.zip
+Luna_Benchmark_Results/
+SelfTest_Results/
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+.ipynb_checkpoints/
+.DS_Store

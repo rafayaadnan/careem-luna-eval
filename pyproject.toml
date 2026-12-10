@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "careem-luna-eval"
+version = "1.0.0"
+description = "Deterministic evaluation pipeline for Careem Luna customer-support agent variants (instructions, decision-table, hybrid)"
+requires-python = ">=3.11"
+dependencies = ["pandas>=2.0", "numpy>=1.26", "openpyxl>=3.1", "matplotlib>=3.8"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+
+[project.scripts]
+luna-eval = "luna_eval.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
