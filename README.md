@@ -35,6 +35,7 @@ src/luna_eval/pipeline.py   the evaluation logic (SDS sections 6.2-6.4); knows n
 - **Submission:** agent name + short description, **one golden dataset for all three variants**, and per variant (instructions / decision_table / hybrid) a test-run file plus an optional LLM-judge export.
 - **Database:** every file is stored by agent and variant (`golden` is shared), with a SHA-256 and upload time. Re-submitting the same agent name replaces the file in each slot you upload.
 - **Variant assignment:** the upload slot sets `agent_variant` for that file's rows, overriding any column in the file.
+- **Per-agent result file:** the Evaluate tab exports one `.xlsx` per agent: `Comparison` (every metric as a row, the three variants as columns), `Labels` (calculated / proxy / not_applicable per cell), `Ranking`, `Integrity` and `Info` (versions, input hashes).
 - **Results:** each evaluation stores the metrics, ranking, integrity issues and the report zip, so results can be compared over time. Failed evaluations are stored with their error message.
 - The backend is a Python service layer, not an HTTP server. If you later need an API, wrap `service.py` in FastAPI without touching the other layers.
 

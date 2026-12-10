@@ -71,6 +71,11 @@ class Database:
             return c.execute("INSERT INTO agents(name,description,created_at) VALUES(?,?,?)",
                              (name, description, now())).lastrowid
 
+    def get_agent(self, agent_id):
+        with self.conn() as c:
+            r = c.execute("SELECT * FROM agents WHERE id=?", (agent_id,)).fetchone()
+            return dict(r) if r else None
+
     def list_agents(self):
         with self.conn() as c:
             return [dict(r) for r in c.execute("SELECT * FROM agents ORDER BY created_at DESC, id DESC")]

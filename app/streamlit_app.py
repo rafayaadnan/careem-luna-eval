@@ -89,5 +89,8 @@ with tab_eval:
             if len(fr["integrity"]):
                 st.subheader("Integrity issues (excluded / not scored)")
                 st.dataframe(fr["integrity"], use_container_width=True)
+            if ev["status"] == "ok":
+                st.download_button("Download per-agent comparison (xlsx)", service.export_comparison_xlsx(db, eid),
+                                   file_name=f"{labels[aid].split(' (')[0]}_comparison_eval_{eid}.xlsx".replace(" ", "_"))
             if ev["report_zip"]:
                 st.download_button("Download full report (zip)", ev["report_zip"], file_name=f"report_eval_{eid}.zip")
