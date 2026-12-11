@@ -3,9 +3,10 @@ import io
 from pathlib import Path
 
 import pandas as pd
+import pytest
 
 from luna_eval import pipeline as P
-from luna_eval import service
+from luna_eval import cli, service
 from luna_eval.db import Database
 
 GOLDEN = Path(__file__).parent.parent / "examples" / "sample_golden_dataset.csv"
@@ -27,7 +28,7 @@ def test_submit_evaluate_roundtrip(tmp_path):
     files = db.list_files(aid)
     assert {(f["kind"], f["variant"]) for f in files} == {("golden", ""), ("runs", "instructions"), ("runs", "decision_table"),
                                                          ("runs", "hybrid"), ("judge", "instructions")}
-    eid = service.evaluate(db, aid, "synthetic")
+    eid = service.evaluate(db, aid)
     ev = db.get_evaluation(eid)
     assert ev["status"] == "ok", ev["message"]
     fr = service.load_frames(ev)
@@ -37,7 +38,22 @@ def test_submit_evaluate_roundtrip(tmp_path):
     assert set(x) >= {"Info", "Comparison", "Labels", "Ranking"}
     comp = x["Comparison"]
     assert {"instructions", "decision_table", "hybrid"} <= set(comp.columns)
-    assert comp[comp.metric.str.startswith("1. Task Success")].prd_id.eq("ALL").any()
+    assert comp.metric.str.startswith("1. Task Success").sum() == 1
+    for name, sheet in x.items():
+        assert not {"prd_id", "kind"} & set(sheet.columns), name
+
+    rep = service.load_report(db, eid)
+    assert set(rep) == {"tables", "report_markdown", "figures", "zip_bytes"}
+    assert {"Metrics_Wide", "Variant_Ranking", "Executions"} <= set(rep["tables"])
+    for name, table in rep["tables"].items():
+        assert not {"prd_id", "kind"} & set(table.columns), name
+    assert rep["report_markdown"].startswith("# Careem Luna")
+    assert rep["figures"] and all(b.startswith(b"\x89PNG") for b in rep["figures"].values())
+    assert rep["zip_bytes"] == ev["report_zip"]
+
+    # each variant keeps its own test-run file
+    stored = {f["variant"]: f["content"] for f in db.get_files(aid) if f["kind"] == "runs"}
+    assert stored == {v: data for v, (_, data) in slots.items()}
 
 
 def test_resubmit_replaces_and_validation():
@@ -46,6 +62,8 @@ def test_resubmit_replaces_and_validation():
     aid = service.submit(db, "A", "d1", g, {"hybrid": ("r1.csv", b"x")})
     assert service.submit(db, "A", "d2", g, {"hybrid": ("r2.csv", b"y")}) == aid
     assert [f["filename"] for f in db.list_files(aid) if f["kind"] == "runs"] == ["r2.csv"]
+    service.submit(db, "A", "d3", g, {"instructions": ("r3.csv", b"z")})   # another slot does not overwrite hybrid
+    assert {f["variant"]: f["filename"] for f in db.list_files(aid) if f["kind"] == "runs"} == {"hybrid": "r2.csv", "instructions": "r3.csv"}
     for bad in (dict(name=""), dict(golden=None), dict(runs={})):
         kw = dict(name="B", description="", golden=g, runs={"hybrid": ("r.csv", b"x")}) | bad
         try:
@@ -57,4 +75,13 @@ def test_resubmit_replaces_and_validation():
 def test_garbage_files_record_error_not_crash():
     db = Database(":memory:")
     aid = service.submit(db, "G", "", ("g.csv", b"a,b\n1,2\n"), {"hybrid": ("r.csv", b"a,b\n1,2\n")})
-    assert db.get_evaluation(service.evaluate(db, aid))["status"] == "error"
+    eid = service.evaluate(db, aid)
+    assert db.get_evaluation(eid)["status"] == "error"
+    for bad_id in (eid, 999):
+        with pytest.raises(ValueError):
+            service.load_report(db, bad_id)
+
+
+def test_cli_has_no_provenance_option():
+    with pytest.raises(SystemExit):
+        cli.main(["run", "--provenance", "synthetic"])
