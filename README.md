@@ -35,7 +35,7 @@ src/luna_eval/pipeline.py   the evaluation logic (SDS sections 6.2-6.4); knows n
 - **Submission:** agent name + short description, **one golden dataset for all three variants**, and per variant (instructions / decision_table / hybrid) a test-run file plus an optional LLM-judge export.
 - **Database:** every file is stored by agent and variant (`golden` is shared), with a SHA-256 and upload time. Each variant keeps its own test-run file. Re-submitting the same agent name replaces the file in each slot you upload and leaves the others.
 - **Variant assignment:** the upload slot sets `agent_variant` for that file's rows, overriding any column in the file.
-- **Per-agent result file:** the Evaluate tab exports one `.xlsx` per agent: `Comparison` (every whole-agent metric as a row, the three variants as columns), `Labels` (calculated / proxy / not_applicable per cell), `Ranking`, `Integrity` and `Info` (versions, input hashes).
+- **Per-agent result file:** the Evaluate tab exports one `.xlsx` per agent: `Comparison` (every whole-agent metric as a row, the three variants as columns), `Ranking`, `Integrity` and `Info` (versions, input hashes).
 - **Whole-agent results only:** reports and downloads pool all PRDs and have no `prd_id` or `kind` columns.
 - **Backend calls:** `service.evaluate(db, agent_id)` scores the latest saved files and returns an evaluation id. `service.load_report(db, evaluation_id)` returns `tables`, `report_markdown`, `figures` and `zip_bytes`, and raises `ValueError` if that evaluation produced no report.
 - **Results:** each evaluation stores the metrics, ranking, integrity issues and the report zip, so results can be compared over time. Failed evaluations are stored with their error message.

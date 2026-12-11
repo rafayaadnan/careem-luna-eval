@@ -900,9 +900,9 @@ def flat(df):
     return d
 
 def public_view(df):
-    """Whole-agent view for outputs: keep the pooled "ALL" rows (if prd_id exists), then drop prd_id and kind."""
+    """Whole-agent view for outputs: keep the pooled "ALL" rows (if prd_id exists), then drop prd_id, kind and model_name."""
     if "prd_id" in df.columns: df = df[df.prd_id == "ALL"]
-    return df.drop(columns=["prd_id", "kind"], errors="ignore")
+    return df.drop(columns=["prd_id", "kind", "model_name"], errors="ignore")
 
 def _every_row(df):
     """public_view for row-level tables (executions, checks, findings...): they have no pooled rows, so keep them all."""
@@ -959,13 +959,12 @@ def build_report(res, out):
           no_tool_trace=("tool_status", lambda x: int((x == "missing").sum())), no_auth_evidence=("auth_status", lambda x: int((x == "missing").sum())),
           no_latency=("latency_s", lambda x: int(x.isna().sum()))).reset_index()
     wide = m.pivot_table(index=GROUP_COLS, columns="metric", values="value", aggfunc="first").reset_index()
-    labels = m.pivot_table(index=GROUP_COLS, columns="metric", values="label", aggfunc="first").reset_index()
-    tables = {"Metrics_Long": m, "Metrics_Wide": wide, "Metric_Labels": labels, "Variant_Ranking": rk, "Versions": ver, "Evidence_Coverage": cov,
+    tables = {"Metrics_Long": m, "Metrics_Wide": wide, "Variant_Ranking": rk, "Versions": ver, "Evidence_Coverage": cov,
               "Executions": ex.drop(columns=["prd_orig"], errors="ignore"), "Checks": chk, "Findings": iss, "Recurring_Failures": rec, "Integrity_Issues": integ,
               "Golden_Problems": pd.DataFrame(res["golden_problems"], columns=["test_case_id", "problem"])}
     if jsum is not None and len(jsum):
         tables.update({"Judge_Summary": jsum, "Judge_vs_Deterministic": jcmp, "Judge_Errors_Excluded": res["judge_err"], "Judge_Unmatched": res["judge_unmatched"]})
-    pooled = {"Metrics_Long", "Metrics_Wide", "Metric_Labels", "Variant_Ranking", "Judge_Summary", "Judge_vs_Deterministic"}
+    pooled = {"Metrics_Long", "Metrics_Wide", "Variant_Ranking", "Judge_Summary", "Judge_vs_Deterministic"}
     tables = {name: public_view(df) if name in pooled else _every_row(df) for name, df in tables.items()}
     for name, df in tables.items(): flat(df).to_csv(os.path.join(out, f"{name}.csv"), index=False)
     with pd.ExcelWriter(os.path.join(out, "Benchmark_Report.xlsx"), engine="openpyxl") as xw:
@@ -981,9 +980,9 @@ def build_report(res, out):
           f"- Executions scored: {len(ex)} · integrity issues (excluded/not scored): {len(integ)} · variants: {', '.join(sorted(ex.agent_variant.unique()))}", ""]
     if (ex.agent_variant == "unspecified").any():
         md += ["> ⚠ Some executions have no agent_variant. Variant comparison is not meaningful until `agent_variant` is supplied (column or RUN_REGISTRY).", ""]
-    md += ["## Which variant performs best? (Task Success Rate, then pass^3, then latency)", md_table(tables["Variant_Ranking"][["agent_variant", "agent_version", "model_name", "rank", "TSR_%", "tsr_ci_low", "tsr_ci_high", "pass3_%", "mean_latency_s", "statistically_distinguishable_from_best"]]),
+    md += ["## Which variant performs best? (Task Success Rate, then pass^3, then latency)", md_table(tables["Variant_Ranking"][["agent_variant", "agent_version", "rank", "TSR_%", "tsr_ci_low", "tsr_ci_high", "pass3_%", "mean_latency_s", "statistically_distinguishable_from_best"]]),
            "_Small samples: if the CI overlaps the best variant's, the difference is not statistically distinguishable._", "",
-           "## SDS metrics", md_table(sds), "## Metric labels (calculated / proxy / unavailable)", md_table(tables["Metric_Labels"]), "## Recurring failures", md_table(rec),
+           "## Metrics", md_table(sds), "## Recurring failures", md_table(rec),
            "## Evidence coverage", md_table(cov)]
     if jsum is not None and len(jsum): md += ["## LLM judge (qualitative)", md_table(tables["Judge_Summary"]), "## Judge vs deterministic", md_table(tables["Judge_vs_Deterministic"])]
     md += ["## Integrity issues", md_table(integ), "## Notes", "- Task Success Rate here is the deterministic engine's verdict; Luna's own PASS rate is reported as S3.",

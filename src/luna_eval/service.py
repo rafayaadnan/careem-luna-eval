@@ -87,12 +87,12 @@ def load_frames(evaluation):
 
 
 def comparison_tables(frames):
-    """One agent's metrics as metric x variant tables: values and calculated/proxy/unavailable labels."""
+    """One agent's metrics as metric x variant tables: values."""
     m = P.public_view(frames["metrics"])
-    if m.empty: return None, None
+    if m.empty: return None
     g = m.groupby(["metric", "agent_variant"], dropna=False)
     cols = [v for v in VARIANTS if v in set(m.agent_variant)] + sorted(set(m.agent_variant) - set(VARIANTS))
-    return g["value"].first().unstack("agent_variant")[cols].round(2), g["label"].first().unstack("agent_variant")[cols]
+    return g["value"].first().unstack("agent_variant")[cols].round(2)
 
 
 def export_comparison_xlsx(db: Database, evaluation_id):
@@ -100,19 +100,17 @@ def export_comparison_xlsx(db: Database, evaluation_id):
     ev = db.get_evaluation(evaluation_id)
     agent = db.get_agent(ev["agent_id"])
     fr = load_frames(ev)
-    vals, labs = comparison_tables(fr)
+    vals = comparison_tables(fr)
     if vals is None: raise ValueError("This evaluation has no metrics to export.")
     info = pd.DataFrame([("Agent", agent["name"]), ("Description", agent["description"]), ("Evaluation id", ev["id"]),
                          ("Evaluated at (UTC)", ev["created_at"]), ("Pipeline version", ev["pipeline_version"]),
                          ("Checks version", ev["checks_version"]), ("Input files (sha256 prefix)", ev["input_hashes"]),
-                         ("Reading the table", "Rows are metrics, columns are variants. Lower is better only for latency and malformed-output rate. "
-                                               "Labels sheet: calculated / proxy / not_applicable per cell.")],
+                         ("Reading the table", "Rows are metrics, columns are variants. Lower is better only for latency and malformed-output rate.")],
                         columns=["field", "value"])
     buf = io.BytesIO()
     with pd.ExcelWriter(buf, engine="openpyxl") as xw:
         info.to_excel(xw, sheet_name="Info", index=False)
         vals.reset_index().to_excel(xw, sheet_name="Comparison", index=False)
-        labs.reset_index().to_excel(xw, sheet_name="Labels", index=False)
         if len(fr["ranking"]): P.public_view(fr["ranking"]).to_excel(xw, sheet_name="Ranking", index=False)
         if len(fr["integrity"]): fr["integrity"].drop(columns=["prd_id", "kind"], errors="ignore").to_excel(xw, sheet_name="Integrity", index=False)
     return buf.getvalue()

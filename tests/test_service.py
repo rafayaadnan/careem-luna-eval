@@ -35,7 +35,8 @@ def test_submit_evaluate_roundtrip(tmp_path):
     assert set(fr["ranking"].agent_variant) >= {"instructions", "decision_table", "hybrid"}
     assert ev["report_zip"][:2] == b"PK"
     x = pd.read_excel(io.BytesIO(service.export_comparison_xlsx(db, eid)), sheet_name=None)
-    assert set(x) >= {"Info", "Comparison", "Labels", "Ranking"}
+    assert set(x) >= {"Info", "Comparison", "Ranking"}
+    assert "Labels" not in x
     comp = x["Comparison"]
     assert {"instructions", "decision_table", "hybrid"} <= set(comp.columns)
     assert comp.metric.str.startswith("1. Task Success").sum() == 1

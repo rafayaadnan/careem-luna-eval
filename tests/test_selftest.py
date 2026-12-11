@@ -52,7 +52,7 @@ def test_report_zip_is_whole_agent_only(tmp_path):
     assert len(tables["Checks.csv"]) == len(res["checks"])
     assert len(tables["Findings.csv"]) == len(res["issues"])
     assert len(tables["LLM_Judge_Input_Pack.csv"]) == len(res["ex"])
-    for name in ("Metrics_Wide.csv", "Metric_Labels.csv", "Variant_Ranking.csv", "Evidence_Coverage.csv"):
+    for name in ("Metrics_Wide.csv", "Variant_Ranking.csv", "Evidence_Coverage.csv"):
         assert len(tables[name]) == 3, name
     assert tables["Evidence_Coverage.csv"].executions.sum() == len(res["ex"])
 
