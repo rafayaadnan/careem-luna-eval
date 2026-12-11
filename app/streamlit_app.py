@@ -1,7 +1,7 @@
 """Frontend: upload per-variant test runs, judge results and the dataset; browse stored files; run the evaluation."""
 import streamlit as st
 
-from luna_eval import service
+from luna_eval import compare, service
 from luna_eval.db import VARIANTS, Database
 
 st.set_page_config(page_title="Luna agent evaluation", layout="wide")
@@ -59,15 +59,46 @@ with tab_db:
             if st.button("Delete this agent and all its data", key=f"del_{a['id']}"):
                 db.delete_agent(a["id"]); st.rerun()
 
+def show_report(rep, key):
+    """Everything in a report ZIP: report text, figures, every table (findings included)."""
+    if rep.get("report_markdown"):
+        st.markdown(rep["report_markdown"])
+    for fname, png in (rep.get("figures") or {}).items():
+        st.image(png, caption=fname)
+    for tname, df in (rep.get("tables") or {}).items():
+        with st.expander(f"{tname} ({len(df)} rows)"):
+            st.dataframe(df, use_container_width=True)
+
+
 with tab_eval:
     if not agents:
         st.info("Save a submission first.")
     else:
+        st.subheader("Compare multiple agents")
+        picked = st.multiselect("Agents (select at least two)", list(labels), format_func=labels.get, key="cmp_agents")
+        if st.button("Compare agents", type="primary", disabled=len(picked) < 2):
+            try:
+                with st.spinner("Evaluating and comparing..."):
+                    st.session_state["cmp"] = compare.compare_agents(db, picked)
+            except ValueError as e:
+                st.session_state.pop("cmp", None); st.error(str(e))
+        if len(picked) < 2:
+            st.caption("Select at least two agents to compare.")
+        cmp = st.session_state.get("cmp")
+        if cmp:
+            st.header("Combined results")
+            show_report(cmp["combined"], "cmp")
+            st.header("Individual results")
+            for a_id, e_id in cmp["individual"].items():
+                with st.expander(f"{labels.get(a_id, a_id)}: evaluation #{e_id}"):
+                    show_report(service.load_report(db, e_id), f"cmp_{e_id}")
+            st.download_button("Download comparison report (zip)", cmp["zip_bytes"], file_name="comparison_report.zip")
+        st.divider()
+        st.subheader("Evaluate one agent")
         aid = st.selectbox("Agent", list(labels), format_func=labels.get)
-        prov = st.radio("Data provenance (printed in the report)", ["luna_real", "synthetic"], horizontal=True)
-        if st.button("Run evaluation", type="primary"):
+        if st.button("Run evaluation"):
             with st.spinner("Scoring..."):
-                service.evaluate(db, aid, prov)
+                service.evaluate(db, aid)
         evals = db.list_evaluations(aid)
         if not evals:
             st.info("No evaluation run yet for this agent.")
@@ -76,21 +107,15 @@ with tab_eval:
                                format_func=lambda i: next(f"#{e['id']} {e['created_at']} [{e['status']}]" for e in evals if e["id"] == i))
             ev = db.get_evaluation(eid)
             (st.success if ev["status"] == "ok" else st.warning if ev["status"] == "empty" else st.error)(ev["message"])
-            fr = service.load_frames(ev)
-            if len(fr["ranking"]):
-                st.subheader("Variant ranking")
-                st.dataframe(fr["ranking"], use_container_width=True)
-            if len(fr["metrics"]):
-                st.subheader("SDS metrics")
-                m = fr["metrics"]; m = m[m["kind"] == "SDS"] if "kind" in m else m
-                idx = [c for c in ("prd_id", "agent_variant", "agent_version") if c in m.columns]
-                st.dataframe(m.pivot_table(index=idx, columns="metric", values="value", aggfunc="first").reset_index(),
-                             use_container_width=True)
-            if len(fr["integrity"]):
-                st.subheader("Integrity issues (excluded / not scored)")
-                st.dataframe(fr["integrity"], use_container_width=True)
             if ev["status"] == "ok":
+                st.subheader("Metric Evaluation")
+                show_report(service.load_report(db, eid), f"one_{eid}")
                 st.download_button("Download per-agent comparison (xlsx)", service.export_comparison_xlsx(db, eid),
                                    file_name=f"{labels[aid].split(' (')[0]}_comparison_eval_{eid}.xlsx".replace(" ", "_"))
+            else:
+                fr = service.load_frames(ev)
+                if len(fr["integrity"]):
+                    st.subheader("Integrity issues (excluded / not scored)")
+                    st.dataframe(fr["integrity"], use_container_width=True)
             if ev["report_zip"]:
                 st.download_button("Download full report (zip)", ev["report_zip"], file_name=f"report_eval_{eid}.zip")

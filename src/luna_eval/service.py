@@ -3,6 +3,7 @@ import io
 import json
 import os
 import tempfile
+import zipfile
 
 import pandas as pd
 
@@ -30,8 +31,8 @@ def _tables(f):
     return P.classify(P.read_any(f["filename"], f["content"]))
 
 
-def evaluate(db: Database, agent_id, provenance="luna_real"):
-    """Run the pipeline on the stored files of one agent; persist and return the evaluation id."""
+def evaluate(db: Database, agent_id):
+    """Run the pipeline on the latest saved files of one agent; persist and return the evaluation id."""
     files = db.get_files(agent_id)
     hashes = {f"{f['kind']}:{f['variant'] or 'all'}:{f['filename']}": f["sha256"][:16] for f in files}
     base = dict(pipeline_version=P.CONFIG["pipeline_version"], checks_version=P.CONFIG["checks_version"],
@@ -50,7 +51,6 @@ def evaluate(db: Database, agent_id, provenance="luna_real"):
                     if x is not None and len(x): jrows.append(x)
         if not golden: raise ValueError("The golden dataset file has no recognisable columns (test_case_id, expected_decision, ...).")
         if not runs: raise ValueError("No test-run file with recognisable columns (execution_id, test_case_id, actual_output_json, ...).")
-        P.CONFIG["data_provenance"] = provenance
         res = P.run_pipeline(pd.concat(golden, ignore_index=True), pd.concat(runs, ignore_index=True),
                              pd.concat(jrows, ignore_index=True) if jrows else None, hashes)
         integ = res["integrity"].to_json(orient="records")
@@ -67,6 +67,19 @@ def evaluate(db: Database, agent_id, provenance="luna_real"):
         return db.save_evaluation(agent_id, status="error", message=f"{type(e).__name__}: {e}", **base)
 
 
+def load_report(db: Database, evaluation_id):
+    """Stored report -> {'tables': {name: DataFrame}, 'report_markdown': str, 'figures': {filename: PNG bytes},
+    'zip_bytes': bytes}. Raises ValueError if the evaluation is unknown or produced no report."""
+    ev = db.get_evaluation(evaluation_id)
+    if ev is None: raise ValueError(f"Evaluation {evaluation_id} not found.")
+    if not ev["report_zip"]: raise ValueError(f"Evaluation {evaluation_id} has no report: {ev['message']}")
+    with zipfile.ZipFile(io.BytesIO(ev["report_zip"])) as z:
+        return {"tables": pd.read_excel(io.BytesIO(z.read("Benchmark_Report.xlsx")), sheet_name=None),
+                "report_markdown": z.read("REPORT.md").decode("utf-8"),
+                "figures": {n: z.read(n) for n in z.namelist() if n.endswith(".png")},
+                "zip_bytes": ev["report_zip"]}
+
+
 def load_frames(evaluation):
     """Stored evaluation -> {'metrics','ranking','integrity'} DataFrames (empty when absent)."""
     return {k: pd.read_json(io.StringIO(evaluation[f"{k}_json"]), orient="records") if evaluation.get(f"{k}_json") else pd.DataFrame()
@@ -75,10 +88,9 @@ def load_frames(evaluation):
 
 def comparison_tables(frames):
     """One agent's metrics as metric x variant tables: values and calculated/proxy/unavailable labels."""
-    m = frames["metrics"]
+    m = P.public_view(frames["metrics"])
     if m.empty: return None, None
-    idx = ["prd_id", "kind", "metric"]
-    g = m.groupby(idx + ["agent_variant"], dropna=False)
+    g = m.groupby(["metric", "agent_variant"], dropna=False)
     cols = [v for v in VARIANTS if v in set(m.agent_variant)] + sorted(set(m.agent_variant) - set(VARIANTS))
     return g["value"].first().unstack("agent_variant")[cols].round(2), g["label"].first().unstack("agent_variant")[cols]
 
@@ -101,6 +113,6 @@ def export_comparison_xlsx(db: Database, evaluation_id):
         info.to_excel(xw, sheet_name="Info", index=False)
         vals.reset_index().to_excel(xw, sheet_name="Comparison", index=False)
         labs.reset_index().to_excel(xw, sheet_name="Labels", index=False)
-        if len(fr["ranking"]): fr["ranking"].to_excel(xw, sheet_name="Ranking", index=False)
-        if len(fr["integrity"]): fr["integrity"].to_excel(xw, sheet_name="Integrity", index=False)
+        if len(fr["ranking"]): P.public_view(fr["ranking"]).to_excel(xw, sheet_name="Ranking", index=False)
+        if len(fr["integrity"]): fr["integrity"].drop(columns=["prd_id", "kind"], errors="ignore").to_excel(xw, sheet_name="Integrity", index=False)
     return buf.getvalue()

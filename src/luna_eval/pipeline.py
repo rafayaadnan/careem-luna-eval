@@ -24,7 +24,6 @@ IN_COLAB = False  # kept for backward compatibility; the repo version is local-o
 CONFIG = {
     "pipeline_version": "1.0.0",
     "checks_version": "1.0.0",
-    "data_provenance": "synthetic",      # "synthetic" or "luna_real": printed in the report header
     "input_dir": "inputs",               # used when NOT in Colab
     "output_dir": "Luna_Benchmark_Results",
     "expected_attempts": 3,              # pass^3 needs exactly this many attempts per scenario
@@ -807,7 +806,6 @@ def versions_table(ex, input_hashes):
     cfg_hash = hashlib.sha256(json.dumps({"c": CONFIG, "f": FIELD_ALIASES, "s": STEP_ALIASES, "t": TOOL_RESOURCE_MAP}, sort_keys=True, default=str).encode()).hexdigest()[:16]
     v["checks_version"] = CONFIG["checks_version"]; v["pipeline_version"] = CONFIG["pipeline_version"]; v["config_hash"] = cfg_hash
     v["generated_at_utc"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-    v["data_provenance"] = CONFIG["data_provenance"]
     v["input_files_sha256_16"] = "; ".join(f"{k}={h}" for k, h in input_hashes.items())
     return v
 
@@ -901,13 +899,23 @@ def flat(df):
         if d[c].dtype == object: d[c] = d[c].map(lambda x: json.dumps(x, ensure_ascii=False, default=str) if isinstance(x, (list, dict)) else x)
     return d
 
+def public_view(df):
+    """Whole-agent view for outputs: keep the pooled "ALL" rows (if prd_id exists), then drop prd_id and kind."""
+    if "prd_id" in df.columns: df = df[df.prd_id == "ALL"]
+    return df.drop(columns=["prd_id", "kind"], errors="ignore")
+
+def _every_row(df):
+    """public_view for row-level tables (executions, checks, findings...): they have no pooled rows, so keep them all."""
+    return public_view(df.assign(prd_id="ALL") if "prd_id" in df.columns else df)
+
 def make_figures(m, rk, jsum, out):
     if not HAS_MPL: return []
     paths = []
-    sds = m[(m.kind == "SDS") & (m.unit != "seconds")]
+    sds = public_view(m[(m.kind == "SDS") & (m.unit != "seconds")])
+    rk = public_view(rk)
     def vname(r): return f"{r.agent_variant}" + (f" {r.agent_version}" if r.agent_version != "unspecified" else "")
     if len(sds):
-        piv = sds.assign(row=sds.prd_id + " | " + sds.apply(vname, axis=1)).pivot_table(index="row", columns="metric", values="value", aggfunc="first")
+        piv = sds.assign(row=sds.apply(vname, axis=1)).pivot_table(index="row", columns="metric", values="value", aggfunc="first")
         fig, ax = plt.subplots(figsize=(10, 0.55 * len(piv) + 2))
         im = ax.imshow(piv.values.astype(float), cmap="RdYlGn", vmin=0, vmax=100, aspect="auto")
         ax.set_xticks(range(len(piv.columns))); ax.set_xticklabels([c.split(". ", 1)[1] for c in piv.columns], rotation=30, ha="right")
@@ -915,26 +923,25 @@ def make_figures(m, rk, jsum, out):
         for i in range(piv.shape[0]):
             for j in range(piv.shape[1]):
                 v = piv.values[i, j]; ax.text(j, i, "n/a" if pd.isna(v) else f"{v:.0f}", ha="center", va="center", fontsize=8)
-        ax.set_title("SDS metrics (%) by PRD and agent variant"); fig.colorbar(im, ax=ax, shrink=0.7); fig.tight_layout()
+        ax.set_title("SDS metrics (%) by agent variant"); fig.colorbar(im, ax=ax, shrink=0.7); fig.tight_layout()
         p = os.path.join(out, "fig1_metric_heatmap.png"); fig.savefig(p, dpi=150); plt.close(fig); paths.append(p)
     if len(rk):
-        fig, ax = plt.subplots(figsize=(9, 4)); prds = list(rk.prd_id.unique()); w = 0.8 / max(1, rk.groupby("prd_id").size().max())
-        for i, prd in enumerate(prds):
-            d = rk[rk.prd_id == prd].reset_index(drop=True)
-            for j, r in d.iterrows():
-                ax.bar(i + j * w, r["TSR_%"], w, yerr=[[r["TSR_%"] - r.tsr_ci_low], [r.tsr_ci_high - r["TSR_%"]]], capsize=3, label=vname(r) if i == 0 else None)
-        ax.set_xticks([i + w * 0.5 for i in range(len(prds))]); ax.set_xticklabels(prds); ax.set_ylabel("Task Success Rate (%)"); ax.set_ylim(0, 105)
-        ax.set_title("Task Success Rate with 95% Wilson CI (wide bars of uncertainty = small samples)"); ax.legend(fontsize=8); fig.tight_layout()
+        names = list(rk.apply(vname, axis=1)); colors = [f"C{i}" for i in range(len(rk))]
+        fig, ax = plt.subplots(figsize=(9, 4))
+        for i, (_, r) in enumerate(rk.iterrows()):
+            ax.bar(i, r["TSR_%"], 0.6, color=colors[i], yerr=[[r["TSR_%"] - r.tsr_ci_low], [r.tsr_ci_high - r["TSR_%"]]], capsize=3)
+        ax.set_xticks(range(len(rk))); ax.set_xticklabels(names); ax.set_ylabel("Task Success Rate (%)"); ax.set_ylim(0, 105)
+        ax.set_title("Task Success Rate with 95% Wilson CI (wide bars of uncertainty = small samples)"); fig.tight_layout()
         p = os.path.join(out, "fig2_tsr_by_variant.png"); fig.savefig(p, dpi=150); plt.close(fig); paths.append(p)
         fig, axs = plt.subplots(1, 2, figsize=(10, 3.8))
         for ax, col, t in ((axs[0], "pass3_%", "pass^3 (% of scenarios)"), (axs[1], "mean_latency_s", "Mean latency (s)")):
-            piv = rk.assign(v=rk.apply(vname, axis=1)).pivot_table(index="prd_id", columns="v", values=col); piv.plot.bar(ax=ax, rot=0); ax.set_title(t); ax.set_xlabel("")
+            ax.bar(range(len(rk)), rk[col].astype(float), color=colors); ax.set_xticks(range(len(rk))); ax.set_xticklabels(names); ax.set_title(t)
         fig.tight_layout(); p = os.path.join(out, "fig3_pass3_latency.png"); fig.savefig(p, dpi=150); plt.close(fig); paths.append(p)
     if jsum is not None and len(jsum):
-        d = jsum[jsum.prd_id == "ALL"].assign(v=lambda x: x.agent_variant)
+        d = public_view(jsum).assign(v=lambda x: x.agent_variant)
         if len(d):
             piv = d.pivot_table(index="dimension", columns="v", values="pass_rate_%"); fig, ax = plt.subplots(figsize=(8, 4)); piv.plot.bar(ax=ax, rot=20)
-            ax.set_ylabel("Judge pass rate (%)"); ax.set_ylim(0, 105); ax.set_title("LLM-judge pass rate by dimension and variant (all PRDs)"); fig.tight_layout()
+            ax.set_ylabel("Judge pass rate (%)"); ax.set_ylim(0, 105); ax.set_title("LLM-judge pass rate by dimension and variant"); fig.tight_layout()
             p = os.path.join(out, "fig4_judge_dimensions.png"); fig.savefig(p, dpi=150); plt.close(fig); paths.append(p)
     return paths
 
@@ -943,9 +950,11 @@ def build_report(res, out):
     ex, chk, iss, integ, m, rk, ver = res["ex"], res["checks"], res["issues"], res["integrity"], res["metrics"], res["ranking"], res["versions"]
     jsum, jcmp = res.get("judge_summary"), res.get("judge_compare")
     # recurring failures + case-level findings
-    rec = (iss.groupby(["prd_id", "agent_variant", "category"]).agg(occurrences=("execution_id", "count"), distinct_cases=("test_case_id", "nunique"),
+    rec = (iss.groupby(["agent_variant", "category"]).agg(occurrences=("execution_id", "count"), distinct_cases=("test_case_id", "nunique"),
            example_cases=("test_case_id", lambda x: ", ".join(sorted(set(x))[:4]))).reset_index().sort_values("occurrences", ascending=False)) if len(iss) else pd.DataFrame()
-    cov = ex.groupby(["prd_id", "agent_variant"]).agg(executions=("execution_id", "count"), scenarios=("scenario_id", "nunique"),
+    # scenario ids are counted per PRD (as pass^3 does), so a reused id is not merged
+    keyed = ex.assign(scenario_id=ex.scenario_id.where(ex.scenario_id.isna(), ex.prd_id.astype(str) + "|" + ex.scenario_id.astype(str)))
+    cov = keyed.groupby("agent_variant").agg(executions=("execution_id", "count"), scenarios=("scenario_id", "nunique"),
           invalid_outputs=("output_valid", lambda x: int((~x).sum())), no_workflow_trace=("wf_status", lambda x: int((x == "missing").sum())),
           no_tool_trace=("tool_status", lambda x: int((x == "missing").sum())), no_auth_evidence=("auth_status", lambda x: int((x == "missing").sum())),
           no_latency=("latency_s", lambda x: int(x.isna().sum()))).reset_index()
@@ -956,33 +965,37 @@ def build_report(res, out):
               "Golden_Problems": pd.DataFrame(res["golden_problems"], columns=["test_case_id", "problem"])}
     if jsum is not None and len(jsum):
         tables.update({"Judge_Summary": jsum, "Judge_vs_Deterministic": jcmp, "Judge_Errors_Excluded": res["judge_err"], "Judge_Unmatched": res["judge_unmatched"]})
+    pooled = {"Metrics_Long", "Metrics_Wide", "Metric_Labels", "Variant_Ranking", "Judge_Summary", "Judge_vs_Deterministic"}
+    tables = {name: public_view(df) if name in pooled else _every_row(df) for name, df in tables.items()}
     for name, df in tables.items(): flat(df).to_csv(os.path.join(out, f"{name}.csv"), index=False)
     with pd.ExcelWriter(os.path.join(out, "Benchmark_Report.xlsx"), engine="openpyxl") as xw:
         for name, df in tables.items(): flat(df).to_excel(xw, sheet_name=name[:31], index=False)
     if res.get("judge_pack") is not None:
-        res["judge_pack"].to_csv(os.path.join(out, "LLM_Judge_Input_Pack.csv"), index=False)
+        _every_row(res["judge_pack"]).to_csv(os.path.join(out, "LLM_Judge_Input_Pack.csv"), index=False)
     open(os.path.join(out, "Judge_Rubric.md"), "w", encoding="utf-8").write(rubric_markdown())
     figs = make_figures(m, rk, jsum, out)
     # markdown report
-    sds = m[m.kind == "SDS"].pivot_table(index=GROUP_COLS, columns="metric", values="value", aggfunc="first").reset_index()
+    sds = public_view(m[m.kind == "SDS"].pivot_table(index=GROUP_COLS, columns="metric", values="value", aggfunc="first").reset_index())
     md = [f"# Careem Luna agent-variant benchmark report", "",
           f"- Generated (UTC): {dt.datetime.now(dt.timezone.utc):%Y-%m-%d %H:%M}  |  pipeline {CONFIG['pipeline_version']}  |  checks {CONFIG['checks_version']}",
-          f"- **Data provenance: {CONFIG['data_provenance']}**" + ("  ⚠ synthetic data validates the pipeline only; it is not evidence of real Careem Luna performance." if CONFIG["data_provenance"] == "synthetic" else ""),
           f"- Executions scored: {len(ex)} · integrity issues (excluded/not scored): {len(integ)} · variants: {', '.join(sorted(ex.agent_variant.unique()))}", ""]
     if (ex.agent_variant == "unspecified").any():
         md += ["> ⚠ Some executions have no agent_variant. Variant comparison is not meaningful until `agent_variant` is supplied (column or RUN_REGISTRY).", ""]
-    md += ["## Which variant performs best? (Task Success Rate, then pass^3, then latency)", md_table(rk[["prd_id", "agent_variant", "agent_version", "model_name", "rank", "TSR_%", "tsr_ci_low", "tsr_ci_high", "pass3_%", "mean_latency_s", "statistically_distinguishable_from_best"]]),
+    md += ["## Which variant performs best? (Task Success Rate, then pass^3, then latency)", md_table(tables["Variant_Ranking"][["agent_variant", "agent_version", "model_name", "rank", "TSR_%", "tsr_ci_low", "tsr_ci_high", "pass3_%", "mean_latency_s", "statistically_distinguishable_from_best"]]),
            "_Small samples: if the CI overlaps the best variant's, the difference is not statistically distinguishable._", "",
-           "## SDS metrics", md_table(sds), "## Metric labels (calculated / proxy / unavailable)", md_table(labels), "## Recurring failures", md_table(rec),
+           "## SDS metrics", md_table(sds), "## Metric labels (calculated / proxy / unavailable)", md_table(tables["Metric_Labels"]), "## Recurring failures", md_table(rec),
            "## Evidence coverage", md_table(cov)]
-    if jsum is not None and len(jsum): md += ["## LLM judge (qualitative)", md_table(jsum[jsum.prd_id == "ALL"]), "## Judge vs deterministic", md_table(jcmp)]
+    if jsum is not None and len(jsum): md += ["## LLM judge (qualitative)", md_table(tables["Judge_Summary"]), "## Judge vs deterministic", md_table(tables["Judge_vs_Deterministic"])]
     md += ["## Integrity issues", md_table(integ), "## Notes", "- Task Success Rate here is the deterministic engine's verdict; Luna's own PASS rate is reported as S3.",
            "- Semantic requirements without a hard number/token are deferred to the LLM judge, so TSR is an upper bound until judge results are ingested.",
            "- Authorization/tool/workflow metrics are only as trustworthy as the traces they come from (must be captured from the real runtime).", ""]
     open(os.path.join(out, "REPORT.md"), "w", encoding="utf-8").write("\n".join(md))
+    # only this run's files: the folder may also hold self-test examples or leftovers from an older run
+    written = [f"{name}.csv" for name in tables] + ["Benchmark_Report.xlsx", "Judge_Rubric.md", "REPORT.md"] + [os.path.basename(p) for p in figs]
+    if res.get("judge_pack") is not None: written.append("LLM_Judge_Input_Pack.csv")
     zpath = out.rstrip("/\\") + ".zip"
     with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED) as z:
-        for f in sorted(os.listdir(out)): z.write(os.path.join(out, f), arcname=f)
+        for f in sorted(written): z.write(os.path.join(out, f), arcname=f)
     return zpath, tables, figs
 
 # ## 9. Pipeline entry point
@@ -1045,7 +1058,7 @@ def main():
 
 
 # ## 11. SELF-TEST (synthetic data with injected faults)
-# Your `test_runs_template` has no results yet, so this cell fabricates runs from your golden dataset for 3 variants, injects known faults, runs the whole pipeline, and **asserts** the metrics equal what the faults imply. Output goes to `SelfTest_Results/` and is labelled synthetic. Run it any time you change the config/aliases.
+# Your `test_runs_template` has no results yet, so this cell fabricates runs from your golden dataset for 3 variants, injects known faults, runs the whole pipeline, and **asserts** the metrics equal what the faults imply. Output goes to `SelfTest_Results/`. Run it any time you change the config/aliases.
 
 def _ideal(g, ver):
     E = g["expected"]
@@ -1162,8 +1175,7 @@ def run_selftest(golden_df):
     print("\nSELF-TEST RESULTS")
     for d, c in A: print(("  PASS  " if c else "  FAIL  ") + d)
     print("\nOVERALL:", "ALL CHECKS PASSED" if ok else "SOME CHECKS FAILED")
-    old = CONFIG["data_provenance"]; CONFIG["data_provenance"] = "synthetic"
-    z, _, figs = build_report(res, ST); CONFIG["data_provenance"] = old
+    z, _, figs = build_report(res, ST)
     print("Self-test report:", z)
     return res, ok
 
